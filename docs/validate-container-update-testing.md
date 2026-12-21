@@ -169,11 +169,29 @@ CGO_ENABLED=0 go build -o bin/containerd ./cmd/containerd
 file bin/containerd   # should say "statically linked"
 ```
 
-You can sanity-check that your branch actually got vendored:
+You can sanity-check that your branch actually got vendored (do this every
+time you rebuild after switching branches in ~/nri, the vendor/ directory
+is a snapshot and does not follow the checkout):
 
 ```bash
 grep -A1 "^# github.com/containerd/nri" vendor/modules.txt | head -3
 ls vendor/github.com/containerd/nri/pkg/adaptation/state.go   # file only on this branch
+grep -c "UPDATES_REJECTED" vendor/github.com/containerd/nri/pkg/api/api.proto  # >= 1
+```
+
+If `state.go` is missing, ~/nri was not on the branch when `go mod vendor`
+ran: `git checkout validate-container-update` in ~/nri, re-run
+`go mod vendor`, rebuild, and re-deploy. With an upstream NRI vendored
+instead, both test plugins fail to start with
+`invalid plugin events: 0x8000` (mutator) and `0xe000` (validator),
+because upstream does not know the two new event bits.
+
+After rebuilding the containerd binary there is no need to recreate the
+cluster: hot-swap the binary in the running node instead:
+
+```bash
+docker cp bin/containerd nri-control-plane:/usr/local/sbin/containerd
+docker exec nri-control-plane systemctl restart containerd
 ```
 
 Notes:
