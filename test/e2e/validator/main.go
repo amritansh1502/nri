@@ -131,10 +131,13 @@ func (v *validator) UpdatesRejected(_ context.Context, req *api.UpdatesRejectedR
 
 func main() {
 	v := &validator{}
-	s, err := stub.New(v,
-		stub.WithPluginName("validator"),
-		stub.WithPluginIdx("90"),
-	)
+	// Note: no stub.WithPluginName/WithPluginIdx here. The stub takes the
+	// plugin identity from the NRI_PLUGIN_NAME/NRI_PLUGIN_IDX environment
+	// variables set by the runtime for pre-installed plugins, or parses it
+	// from the binary name (NN-name) for external plugins. Setting it via
+	// options too makes stub.New fail with "plugin ID already set" when
+	// launched by the runtime.
+	s, err := stub.New(v)
 	if err != nil {
 		log.Fatalf("failed to create plugin stub: %v", err)
 	}

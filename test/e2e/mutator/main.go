@@ -226,10 +226,13 @@ func (m *mutator) getTarget() string {
 
 func main() {
 	m := &mutator{}
-	s, err := stub.New(m,
-		stub.WithPluginName("mutator"),
-		stub.WithPluginIdx("10"),
-	)
+	// Note: no stub.WithPluginName/WithPluginIdx here. The stub takes the
+	// plugin identity from the NRI_PLUGIN_NAME/NRI_PLUGIN_IDX environment
+	// variables set by the runtime for pre-installed plugins, or parses it
+	// from the binary name (NN-name) for external plugins. Setting it via
+	// options too makes stub.New fail with "plugin ID already set" when
+	// launched by the runtime.
+	s, err := stub.New(m)
 	if err != nil {
 		log.Fatalf("failed to create plugin stub: %v", err)
 	}
