@@ -73,6 +73,10 @@ type (
 
 	ValidateContainerAdjustmentRequest  = api.ValidateContainerAdjustmentRequest
 	ValidateContainerAdjustmentResponse = api.ValidateContainerAdjustmentResponse
+	ValidateContainerUpdateRequest      = api.ValidateContainerUpdateRequest
+	ValidateContainerUpdateResponse     = api.ValidateContainerUpdateResponse
+	UpdatesRejectedRequest              = api.UpdatesRejectedRequest
+	UpdateCause                         = api.UpdateCause
 	PluginInstance                      = api.PluginInstance
 
 	PodSandbox               = api.PodSandbox
@@ -134,7 +138,15 @@ const (
 	Event_STOP_CONTAINER                = api.Event_STOP_CONTAINER
 	Event_REMOVE_CONTAINER              = api.Event_REMOVE_CONTAINER
 	Event_VALIDATE_CONTAINER_ADJUSTMENT = api.Event_VALIDATE_CONTAINER_ADJUSTMENT
+	Event_VALIDATE_CONTAINER_UPDATE     = api.Event_VALIDATE_CONTAINER_UPDATE
+	Event_UPDATES_REJECTED              = api.Event_UPDATES_REJECTED
 	ValidEvents                         = api.ValidEvents
+
+	UpdateCause_UPDATE_CAUSE_CREATE      = api.UpdateCause_UPDATE_CAUSE_CREATE
+	UpdateCause_UPDATE_CAUSE_UPDATE      = api.UpdateCause_UPDATE_CAUSE_UPDATE
+	UpdateCause_UPDATE_CAUSE_STOP        = api.UpdateCause_UPDATE_CAUSE_STOP
+	UpdateCause_UPDATE_CAUSE_UNSOLICITED = api.UpdateCause_UPDATE_CAUSE_UNSOLICITED
+	UpdateCause_UPDATE_CAUSE_SYNCHRONIZE = api.UpdateCause_UPDATE_CAUSE_SYNCHRONIZE
 
 	ContainerState_CONTAINER_UNKNOWN = api.ContainerState_CONTAINER_UNKNOWN
 	ContainerState_CONTAINER_CREATED = api.ContainerState_CONTAINER_CREATED

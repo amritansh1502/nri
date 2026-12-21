@@ -4,3 +4,6 @@
 build/
 pkg/version/info/*
 !pkg/version/info/none
+
+# e2e test plugin binaries
+test/e2e/out/

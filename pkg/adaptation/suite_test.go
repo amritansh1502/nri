@@ -401,6 +401,12 @@ type mockPlugin struct {
 	stopContainer        func(*mockPlugin, *api.PodSandbox, *api.Container) ([]*api.ContainerUpdate, error)
 	removeContainer      func(*mockPlugin, *api.PodSandbox, *api.Container) error
 	validateAdjustment   func(*mockPlugin, *api.ValidateContainerAdjustmentRequest) error
+	validateUpdate       func(*mockPlugin, *api.ValidateContainerUpdateRequest) error
+	updatesRejected      func(*mockPlugin, *api.UpdatesRejectedRequest) error
+
+	// syncUpdates is the reconciliation batch the plugin requests when it is
+	// synchronized, letting tests exercise validation of those updates.
+	syncUpdates []*api.ContainerUpdate
 }
 
 var (
@@ -419,6 +425,8 @@ var (
 	_ = stub.PostCreateContainerInterface(&mockPlugin{})
 	_ = stub.PostStartContainerInterface(&mockPlugin{})
 	_ = stub.PostUpdateContainerInterface(&mockPlugin{})
+	_ = stub.ValidateContainerUpdateInterface(&mockPlugin{})
+	_ = stub.UpdatesRejectedInterface(&mockPlugin{})
 )
 
 func (m *mockPlugin) Log(format string, args ...any) {
@@ -591,6 +599,12 @@ func (m *mockPlugin) Configure(_ context.Context, _, runtime, version string) (s
 	if m.validateAdjustment == nil {
 		events.Clear(api.Event_VALIDATE_CONTAINER_ADJUSTMENT)
 	}
+	if m.validateUpdate == nil {
+		events.Clear(api.Event_VALIDATE_CONTAINER_UPDATE)
+	}
+	if m.updatesRejected == nil {
+		events.Clear(api.Event_UPDATES_REJECTED)
+	}
 
 	return events, nil
 }
@@ -629,7 +643,7 @@ func (m *mockPlugin) Synchronize(_ context.Context, pods []*api.PodSandbox, ctrs
 
 	m.q.Add(PluginSynchronized)
 
-	return nil, nil
+	return m.syncUpdates, nil
 }
 
 func (m *mockPlugin) Shutdown(_ context.Context) {
@@ -735,6 +749,22 @@ func (m *mockPlugin) ValidateContainerAdjustment(_ context.Context, req *api.Val
 	return nil
 }
 
+func (m *mockPlugin) ValidateContainerUpdate(_ context.Context, req *api.ValidateContainerUpdateRequest) error {
+	if m.validateUpdate != nil {
+		m.q.Add(PluginValidatedUpdate)
+		return m.validateUpdate(m, req)
+	}
+	return nil
+}
+
+func (m *mockPlugin) UpdatesRejected(_ context.Context, req *api.UpdatesRejectedRequest) error {
+	if m.updatesRejected != nil {
+		m.q.Add(PluginUpdatesRejected)
+		return m.updatesRejected(m, req)
+	}
+	return nil
+}
+
 func nopEvent(*mockPlugin, *api.PodSandbox, *api.Container) error {
 	return nil
 }
@@ -782,6 +812,8 @@ const (
 	PostUpdateContainer  = "PostUpdateContainer"
 
 	ValidateContainerAdjustment = "ValidateContainerAdjustment"
+	ValidateContainerUpdate     = "ValidateContainerUpdate"
+	UpdatesRejected             = "UpdatesRejected"
 
 	Error   = "Error"
 	Timeout = ""
@@ -801,6 +833,9 @@ var (
 	PluginShutdown      = &Event{Type: Shutdown}
 	PluginDisconnected  = &Event{Type: Disconnected}
 	PluginStopped       = &Event{Type: Stopped}
+
+	PluginValidatedUpdate = &Event{Type: ValidateContainerUpdate}
+	PluginUpdatesRejected = &Event{Type: UpdatesRejected}
 
 	PodSandboxEvent = func(pod *api.PodSandbox, t EventType) *Event {
 		return &Event{Type: t, Pod: pod}

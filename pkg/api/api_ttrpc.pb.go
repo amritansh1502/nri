@@ -80,6 +80,8 @@ type PluginService interface {
 	RemoveContainer(context.Context, *RemoveContainerRequest) (*RemoveContainerResponse, error)
 	StateChange(context.Context, *StateChangeEvent) (*Empty, error)
 	ValidateContainerAdjustment(context.Context, *ValidateContainerAdjustmentRequest) (*ValidateContainerAdjustmentResponse, error)
+	ValidateContainerUpdate(context.Context, *ValidateContainerUpdateRequest) (*ValidateContainerUpdateResponse, error)
+	UpdatesRejected(context.Context, *UpdatesRejectedRequest) (*Empty, error)
 }
 
 func RegisterPluginService(srv *ttrpc.Server, svc PluginService) {
@@ -210,6 +212,20 @@ func RegisterPluginService(srv *ttrpc.Server, svc PluginService) {
 					return nil, err
 				}
 				return svc.ValidateContainerAdjustment(ctx, &req)
+			},
+			"ValidateContainerUpdate": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req ValidateContainerUpdateRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.ValidateContainerUpdate(ctx, &req)
+			},
+			"UpdatesRejected": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req UpdatesRejectedRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.UpdatesRejected(ctx, &req)
 			},
 		},
 	})
@@ -364,6 +380,22 @@ func (c *pluginClient) StateChange(ctx context.Context, req *StateChangeEvent) (
 func (c *pluginClient) ValidateContainerAdjustment(ctx context.Context, req *ValidateContainerAdjustmentRequest) (*ValidateContainerAdjustmentResponse, error) {
 	var resp ValidateContainerAdjustmentResponse
 	if err := c.client.Call(ctx, "nri.pkg.api.v1alpha1.Plugin", "ValidateContainerAdjustment", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *pluginClient) ValidateContainerUpdate(ctx context.Context, req *ValidateContainerUpdateRequest) (*ValidateContainerUpdateResponse, error) {
+	var resp ValidateContainerUpdateResponse
+	if err := c.client.Call(ctx, "nri.pkg.api.v1alpha1.Plugin", "ValidateContainerUpdate", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *pluginClient) UpdatesRejected(ctx context.Context, req *UpdatesRejectedRequest) (*Empty, error) {
+	var resp Empty
+	if err := c.client.Call(ctx, "nri.pkg.api.v1alpha1.Plugin", "UpdatesRejected", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

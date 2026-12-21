@@ -53,6 +53,8 @@ type BuiltinHandlers struct {
 	StopContainer               func(context.Context, *api.StopContainerRequest) (*api.StopContainerResponse, error)
 	RemoveContainer             func(context.Context, *api.RemoveContainerRequest) error
 	ValidateContainerAdjustment func(context.Context, *api.ValidateContainerAdjustmentRequest) error
+	ValidateContainerUpdate     func(context.Context, *api.ValidateContainerUpdateRequest) error
+	UpdatesRejected             func(context.Context, *api.UpdatesRejectedRequest) error
 }
 
 // Configure implements PluginService of the NRI API.
@@ -253,4 +255,27 @@ func (b *BuiltinPlugin) ValidateContainerAdjustment(ctx context.Context, req *ap
 	}
 
 	return &api.ValidateContainerAdjustmentResponse{}, nil
+}
+
+// ValidateContainerUpdate implements PluginService of the NRI API.
+func (b *BuiltinPlugin) ValidateContainerUpdate(ctx context.Context, req *api.ValidateContainerUpdateRequest) (*api.ValidateContainerUpdateResponse, error) {
+	if b.Handlers.ValidateContainerUpdate != nil {
+		if err := b.Handlers.ValidateContainerUpdate(ctx, req); err != nil {
+			return &api.ValidateContainerUpdateResponse{
+				Reject: true,
+				Reason: err.Error(),
+			}, nil
+		}
+	}
+
+	return &api.ValidateContainerUpdateResponse{}, nil
+}
+
+// UpdatesRejected implements PluginService of the NRI API.
+func (b *BuiltinPlugin) UpdatesRejected(ctx context.Context, req *api.UpdatesRejectedRequest) (*api.Empty, error) {
+	if b.Handlers.UpdatesRejected != nil {
+		return &api.Empty{}, b.Handlers.UpdatesRejected(ctx, req)
+	}
+
+	return &api.Empty{}, nil
 }

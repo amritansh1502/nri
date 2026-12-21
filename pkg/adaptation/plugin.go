@@ -254,6 +254,11 @@ func (p *plugin) isContainerAdjustmentValidator() bool {
 	return p.events.IsSet(Event_VALIDATE_CONTAINER_ADJUSTMENT)
 }
 
+// Check if the plugin is a container update validator.
+func (p *plugin) isContainerUpdateValidator() bool {
+	return p.events.IsSet(Event_VALIDATE_CONTAINER_UPDATE)
+}
+
 // 'connect' a plugin, setting up multiplexing on its socket.
 func (p *plugin) connect(conn stdnet.Conn) (retErr error) {
 	mux := multiplex.Multiplex(conn, multiplex.WithBlockedRead())
@@ -463,7 +468,7 @@ func (p *plugin) RegisterPlugin(ctx context.Context, req *RegisterPluginRequest)
 func (p *plugin) UpdateContainers(ctx context.Context, req *UpdateContainersRequest) (*UpdateContainersResponse, error) {
 	log.Infof(ctx, "plugin %q requested container updates", p.name())
 
-	failed, err := p.r.updateContainers(ctx, req.Update)
+	failed, err := p.r.updateContainers(ctx, req.Update, p.name())
 	return &UpdateContainersResponse{
 		Failed: failed,
 	}, err
@@ -565,6 +570,16 @@ func (p *plugin) synchronize(ctx context.Context, pods []*PodSandbox, containers
 
 			log.Debugf(ctx, "oversized message, retrying in smaller chunks")
 		}
+	}
+
+	// Validation of the reconciliation batch a plugin sends on attaching.
+	// There is no pending request to fail here, so a rejection is returned as
+	// a synchronization failure: the callers already discard the whole batch
+	// and drop the plugin for any such failure. The plugin is notified first,
+	// so that it can tell a rejection apart from other failures.
+	if err := p.r.validateContainerUpdate(ctx, rpl.Update, UpdateCause_UPDATE_CAUSE_SYNCHRONIZE, p.name()); err != nil {
+		p.r.notifyUpdatesRejected(ctx, rpl.Update, UpdateCause_UPDATE_CAUSE_SYNCHRONIZE, err, p.name())
+		return nil, err
 	}
 
 	return rpl.Update, nil
@@ -912,6 +927,52 @@ func (p *plugin) ValidateContainerAdjustment(ctx context.Context, req *ValidateC
 	}
 
 	return rpl.ValidationResult(p.name())
+}
+
+// Relay ValidateContainerUpdate request to plugin.
+func (p *plugin) ValidateContainerUpdate(ctx context.Context, req *ValidateContainerUpdateRequest) error {
+	event := Event_VALIDATE_CONTAINER_UPDATE
+	if !p.events.IsSet(event) {
+		return nil
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, getPluginRequestTimeout())
+	defer cancel()
+
+	start := time.Now()
+	rpl, err := p.impl.ValidateContainerUpdate(rctx, req)
+	p.recordInvocation(event.PrettyName(), start, err)
+	if err != nil {
+		if ctx.Err() == nil && p.dropsPlugin(err) {
+			log.Errorf(ctx, "closing plugin %s, failed to handle %s request: %v",
+				p.name(), event.PrettyName(), err)
+			p.close()
+		}
+		return fmt.Errorf("validator plugin %s failed: %w", p.name(), err)
+	}
+
+	return rpl.ValidationResult(p.name())
+}
+
+// Relay UpdatesRejected notification to plugin. A plugin which does not
+// subscribe for the event, or which fails to handle it, does not affect the
+// rejection itself: the updates are not applied in any case.
+func (p *plugin) UpdatesRejected(ctx context.Context, req *UpdatesRejectedRequest) {
+	event := Event_UPDATES_REJECTED
+	if !p.events.IsSet(event) {
+		return
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, getPluginRequestTimeout())
+	defer cancel()
+
+	start := time.Now()
+	err := p.impl.UpdatesRejected(rctx, req)
+	p.recordInvocation(event.PrettyName(), start, err)
+	if err != nil {
+		log.Warnf(ctx, "plugin %s failed to handle %s notification: %v",
+			p.name(), event.PrettyName(), err)
+	}
 }
 
 // Record metrics for a plugin invocation.

@@ -77,6 +77,13 @@ type Adaptation struct {
 	wasmService *api.PluginPlugin
 	metrics     Metrics
 	deprecation DeprecationRecorder
+
+	// updateValidators are the plugins which validate updates to already
+	// running containers. They are tracked separately from validators, as
+	// a plugin can subscribe for either or both kinds of validation.
+	updateValidators []*plugin
+	// targets resolves the pod and the container an update applies to.
+	targets updateTargets
 }
 
 var (
@@ -247,6 +254,8 @@ func (r *Adaptation) RunPodSandbox(ctx context.Context, req *RunPodSandboxReques
 	defer r.Unlock()
 	defer r.removeClosedPlugins()
 
+	r.targets.trackPod(req.GetPod())
+
 	for _, plugin := range r.plugins {
 		if plugin.isClosed() {
 			continue
@@ -321,6 +330,7 @@ func (r *Adaptation) RemovePodSandbox(ctx context.Context, req *RemovePodSandbox
 	r.Lock()
 	defer r.Unlock()
 	defer r.removeClosedPlugins()
+	defer r.targets.forgetPod(req.GetPod())
 
 	for _, plugin := range r.plugins {
 		if plugin.isClosed() {
@@ -340,6 +350,9 @@ func (r *Adaptation) CreateContainer(ctx context.Context, req *CreateContainerRe
 	r.Lock()
 	defer r.Unlock()
 	defer r.removeClosedPlugins()
+
+	r.targets.trackPod(req.GetPod())
+	r.targets.trackContainer(req.GetContainer())
 
 	var (
 		result   = collectCreateContainerResult(req)
@@ -451,7 +464,15 @@ func (r *Adaptation) UpdateContainer(ctx context.Context, req *UpdateContainerRe
 		}
 	}
 
-	return result.updateContainerResponse(), nil
+	rpl := result.updateContainerResponse()
+
+	// A rejected update fails the triggering request, so the resources of the
+	// containers are left untouched.
+	if err := r.validateContainerUpdate(ctx, rpl.GetUpdate(), UpdateCause_UPDATE_CAUSE_UPDATE, ""); err != nil {
+		return nil, err
+	}
+
+	return rpl, nil
 }
 
 // PostUpdateContainer relays the corresponding CRI request to plugins.
@@ -494,7 +515,20 @@ func (r *Adaptation) StopContainer(ctx context.Context, req *StopContainerReques
 		}
 	}
 
-	return result.stopContainerResponse(), nil
+	rpl := result.stopContainerResponse()
+
+	// A container which has stopped cannot be un-stopped, so a rejection
+	// cannot fail the request here. The rejected updates are dropped instead
+	// and the plugins which requested them are notified, leaving the stop
+	// itself to proceed.
+	if err := r.validateContainerUpdate(ctx, rpl.GetUpdate(), UpdateCause_UPDATE_CAUSE_STOP, ""); err != nil {
+		log.Errorf(ctx, "dropping updates bundled into stopping container %s: %v",
+			req.GetContainer().GetId(), err)
+		r.notifyUpdatesRejected(ctx, rpl.GetUpdate(), UpdateCause_UPDATE_CAUSE_STOP, err, "")
+		rpl.Update = nil
+	}
+
+	return rpl, nil
 }
 
 // RemoveContainer relays the corresponding CRI request to plugins.
@@ -502,6 +536,7 @@ func (r *Adaptation) RemoveContainer(ctx context.Context, req *RemoveContainerRe
 	r.Lock()
 	defer r.Unlock()
 	defer r.removeClosedPlugins()
+	defer r.targets.forgetContainer(req.GetContainer())
 
 	for _, plugin := range r.plugins {
 		if plugin.isClosed() {
@@ -517,13 +552,55 @@ func (r *Adaptation) RemoveContainer(ctx context.Context, req *RemoveContainerRe
 }
 
 // Perform a set of unsolicited container updates requested by a plugin.
-func (r *Adaptation) updateContainers(ctx context.Context, req []*ContainerUpdate) ([]*ContainerUpdate, error) {
+func (r *Adaptation) updateContainers(ctx context.Context, req []*ContainerUpdate, requestedBy string) ([]*ContainerUpdate, error) {
+	// A rejection is reported back to the requesting plugin as an error of its
+	// own pending request, so no separate notification is needed here.
+	if err := r.validateContainerUpdate(ctx, req, UpdateCause_UPDATE_CAUSE_UNSOLICITED, requestedBy); err != nil {
+		return req, err
+	}
+
 	return r.updateFn(ctx, req)
+}
+
+// Notify plugins that updates they requested were rejected and dropped. It is
+// only used for the causes where a rejection cannot be reported back as an
+// error of a pending request of the plugin, to keep a plugin from silently
+// diverging from the state of the runtime. If requestedBy names a plugin only
+// that plugin is notified, otherwise all subscribed plugins are.
+func (r *Adaptation) notifyUpdatesRejected(ctx context.Context, rejected []*ContainerUpdate, cause UpdateCause, reason error, requestedBy string) {
+	if len(rejected) == 0 {
+		return
+	}
+
+	req := &UpdatesRejectedRequest{
+		Rejected: rejected,
+		Cause:    cause,
+		Reason:   reason.Error(),
+	}
+
+	for _, p := range r.plugins {
+		if p.isClosed() {
+			continue
+		}
+		if requestedBy != "" && p.name() != requestedBy {
+			continue
+		}
+		p.UpdatesRejected(ctx, req)
+	}
 }
 
 // Validate requested container adjustments.
 func (r *Adaptation) validateContainerAdjustment(ctx context.Context, req *ValidateContainerAdjustmentRequest, result *result) (*CreateContainerResponse, error) {
 	rpl := result.createContainerResponse()
+
+	// Updates bundled into a container creation are validated as updates, so
+	// that a validator has a single place for update policy and the target of
+	// an update is resolved the same way for every cause. The updates are also
+	// still passed to adjustment validation below, for plugins written against
+	// the original API.
+	if err := r.validateContainerUpdate(ctx, rpl.GetUpdate(), UpdateCause_UPDATE_CAUSE_CREATE, ""); err != nil {
+		return nil, err
+	}
 
 	if req == nil || len(r.validators) == 0 {
 		return rpl, nil
@@ -556,6 +633,57 @@ func (r *Adaptation) validateContainerAdjustment(ctx context.Context, req *Valid
 	}
 
 	return rpl, nil
+}
+
+// Validate pending updates to already running containers. cause denotes what
+// the updates originate from, requestedBy names the plugin which requested
+// them, if a single plugin did. A non-nil error means validation rejected the
+// updates and none of them should be applied.
+func (r *Adaptation) validateContainerUpdate(ctx context.Context, updates []*ContainerUpdate, cause UpdateCause, requestedBy string) error {
+	if len(updates) == 0 || len(r.updateValidators) == 0 {
+		return nil
+	}
+
+	// The updates are copied for validation: relaying the request marshals
+	// them, and a validator must not be able to affect the updates which get
+	// applied if it is approved.
+	req := &ValidateContainerUpdateRequest{
+		Update:           make([]*ContainerUpdate, 0, len(updates)),
+		Cause:            cause,
+		RequestingPlugin: requestedBy,
+	}
+	for _, u := range updates {
+		req.Update = append(req.Update, proto.Clone(u).(*ContainerUpdate))
+	}
+	req.Pods, req.Containers = r.targets.resolve(updates)
+	for _, p := range r.plugins {
+		req.AddPlugin(p.base, p.idx)
+	}
+
+	errors := make(chan error, len(r.updateValidators))
+	wg := sync.WaitGroup{}
+
+	for _, p := range r.updateValidators {
+		if p.isClosed() {
+			continue
+		}
+		wg.Add(1)
+		go func(p *plugin) {
+			defer wg.Done()
+			errors <- p.ValidateContainerUpdate(ctx, req)
+		}(p)
+	}
+
+	wg.Wait()
+	close(errors)
+
+	for err := range errors {
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // Start up pre-installed plugins.
@@ -612,6 +740,8 @@ func (r *Adaptation) startPlugins() (retErr error) {
 	// Although the error returned by syncPlugins may not be nil, r.syncFn could still ignores this error and returns a nil error.
 	// We need to make sure that the plugins are successfully synchronized in the `plugins`
 	syncPlugins := func(ctx context.Context, pods []*PodSandbox, containers []*Container) (updates []*ContainerUpdate, err error) {
+		r.targets.trackState(pods, containers)
+
 		startedPlugins := plugins
 		plugins = make([]*plugin, 0, len(plugins))
 		for _, plugin := range startedPlugins {
@@ -654,7 +784,7 @@ func (r *Adaptation) stopPlugins() {
 // relayed to it fails with ttrpc.ErrClosed, and a fail_request policy
 // would fail the request for a plugin that is already gone.
 func (r *Adaptation) removeClosedPlugins() {
-	var active, closed, validators []*plugin
+	var active, closed, validators, updateValidators []*plugin
 	for _, p := range r.plugins {
 		if p.isClosed() {
 			closed = append(closed, p)
@@ -662,6 +792,9 @@ func (r *Adaptation) removeClosedPlugins() {
 			active = append(active, p)
 			if p.isContainerAdjustmentValidator() {
 				validators = append(validators, p)
+			}
+			if p.isContainerUpdateValidator() {
+				updateValidators = append(updateValidators, p)
 			}
 		}
 	}
@@ -676,6 +809,7 @@ func (r *Adaptation) removeClosedPlugins() {
 
 	r.plugins = active
 	r.validators = validators
+	r.updateValidators = updateValidators
 	r.metrics.UpdatePluginCount(len(r.plugins))
 }
 
@@ -733,7 +867,10 @@ func (r *Adaptation) acceptPluginConnections(l net.Listener) error {
 			}
 
 			r.requestPluginSync()
-			err = r.syncFn(ctx, p.synchronize)
+			err = r.syncFn(ctx, func(ctx context.Context, pods []*PodSandbox, ctrs []*Container) ([]*ContainerUpdate, error) {
+				r.targets.trackState(pods, ctrs)
+				return p.synchronize(ctx, pods, ctrs)
+			})
 			if err != nil {
 				log.Errorf(ctx, "failed to synchronize plugin: %v", err)
 				p.close()
@@ -742,6 +879,9 @@ func (r *Adaptation) acceptPluginConnections(l net.Listener) error {
 				r.plugins = append(r.plugins, p)
 				if p.isContainerAdjustmentValidator() {
 					r.validators = append(r.validators, p)
+				}
+				if p.isContainerUpdateValidator() {
+					r.updateValidators = append(r.updateValidators, p)
 				}
 				r.sortPlugins()
 				count := len(r.plugins)
@@ -816,6 +956,9 @@ func (r *Adaptation) sortPlugins() {
 	sort.Slice(r.validators, func(i, j int) bool {
 		return r.validators[i].idx < r.validators[j].idx
 	})
+	sort.Slice(r.updateValidators, func(i, j int) bool {
+		return r.updateValidators[i].idx < r.updateValidators[j].idx
+	})
 	if len(r.plugins) > 0 {
 		log.Infof(noCtx, "plugin invocation order")
 		for i, p := range r.plugins {
@@ -825,6 +968,12 @@ func (r *Adaptation) sortPlugins() {
 	if len(r.validators) > 0 {
 		log.Infof(noCtx, "validator plugins")
 		for _, p := range r.validators {
+			log.Infof(noCtx, "  %q (%s)", p.name(), p.qualifiedName())
+		}
+	}
+	if len(r.updateValidators) > 0 {
+		log.Infof(noCtx, "container update validator plugins")
+		for _, p := range r.updateValidators {
 			log.Infof(noCtx, "  %q (%s)", p.name(), p.qualifiedName())
 		}
 	}

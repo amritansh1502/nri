@@ -332,6 +332,38 @@ func (p *pluginType) ValidateContainerAdjustment(ctx context.Context, req *Valid
 	return nil, errUnknownImpl
 }
 
+// ValidateContainerUpdate handles type-specific details of relaying a
+// ValidateContainerUpdate request.
+func (p *pluginType) ValidateContainerUpdate(ctx context.Context, req *ValidateContainerUpdateRequest) (*ValidateContainerUpdateResponse, error) {
+	switch {
+	case p.ttrpcImpl != nil:
+		return p.ttrpcImpl.ValidateContainerUpdate(ctx, req)
+	case p.builtinImpl != nil:
+		return p.builtinImpl.ValidateContainerUpdate(ctx, req)
+	case p.wasmImpl != nil:
+		return p.wasmImpl.ValidateContainerUpdate(ctx, req)
+	}
+
+	return nil, errUnknownImpl
+}
+
+// UpdatesRejected handles type-specific details of relaying an UpdatesRejected
+// notification.
+func (p *pluginType) UpdatesRejected(ctx context.Context, req *UpdatesRejectedRequest) (err error) {
+	switch {
+	case p.ttrpcImpl != nil:
+		_, err = p.ttrpcImpl.UpdatesRejected(ctx, req)
+	case p.builtinImpl != nil:
+		_, err = p.builtinImpl.UpdatesRejected(ctx, req)
+	case p.wasmImpl != nil:
+		_, err = p.wasmImpl.UpdatesRejected(ctx, req)
+	default:
+		err = errUnknownImpl
+	}
+
+	return err
+}
+
 type origImplWrapper struct {
 	p *pluginType
 	api.PluginService

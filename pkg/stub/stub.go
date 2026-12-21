@@ -154,6 +154,19 @@ type ValidateContainerAdjustmentInterface interface {
 	ValidateContainerAdjustment(context.Context, *api.ValidateContainerAdjustmentRequest) error
 }
 
+// ValidateContainerUpdateInterface handles container update validation.
+type ValidateContainerUpdateInterface interface {
+	// ValidateContainerUpdate validates updates to already running containers.
+	ValidateContainerUpdate(context.Context, *api.ValidateContainerUpdateRequest) error
+}
+
+// UpdatesRejectedInterface handles notifications about rejected updates.
+type UpdatesRejectedInterface interface {
+	// UpdatesRejected notifies the plugin that updates it requested were
+	// rejected by validation and have not been applied.
+	UpdatesRejected(context.Context, *api.UpdatesRejectedRequest) error
+}
+
 // Stub is the interface the stub provides for the plugin implementation.
 type Stub interface {
 	// Run starts the plugin then waits for the plugin service to exit, either due to a
@@ -357,6 +370,8 @@ type handlers struct {
 	PostStartContainer          func(context.Context, *api.PodSandbox, *api.Container) error
 	PostUpdateContainer         func(context.Context, *api.PodSandbox, *api.Container) error
 	ValidateContainerAdjustment func(context.Context, *api.ValidateContainerAdjustmentRequest) error
+	ValidateContainerUpdate     func(context.Context, *api.ValidateContainerUpdateRequest) error
+	UpdatesRejected             func(context.Context, *api.UpdatesRejectedRequest) error
 }
 
 // New creates a stub with the given plugin and options.
@@ -995,6 +1010,31 @@ func (stub *stub) ValidateContainerAdjustment(ctx context.Context, req *api.Vali
 	return &api.ValidateContainerAdjustmentResponse{}, nil
 }
 
+func (stub *stub) ValidateContainerUpdate(ctx context.Context, req *api.ValidateContainerUpdateRequest) (*api.ValidateContainerUpdateResponse, error) {
+	handler := stub.handlers.ValidateContainerUpdate
+	if handler == nil {
+		return &api.ValidateContainerUpdateResponse{}, nil
+	}
+
+	if err := handler(ctx, req); err != nil {
+		return &api.ValidateContainerUpdateResponse{
+			Reject: true,
+			Reason: err.Error(),
+		}, nil
+	}
+
+	return &api.ValidateContainerUpdateResponse{}, nil
+}
+
+func (stub *stub) UpdatesRejected(ctx context.Context, req *api.UpdatesRejectedRequest) (*api.Empty, error) {
+	handler := stub.handlers.UpdatesRejected
+	if handler == nil {
+		return &api.Empty{}, nil
+	}
+
+	return &api.Empty{}, handler(ctx, req)
+}
+
 // ensureIdentity sets plugin index and name from the binary if those are unset.
 func (stub *stub) ensureIdentity() error {
 	if stub.idx != "" && stub.name != "" {
@@ -1084,6 +1124,14 @@ func (stub *stub) setupHandlers() error {
 	if plugin, ok := stub.plugin.(ValidateContainerAdjustmentInterface); ok {
 		stub.handlers.ValidateContainerAdjustment = plugin.ValidateContainerAdjustment
 		stub.events.Set(api.Event_VALIDATE_CONTAINER_ADJUSTMENT)
+	}
+	if plugin, ok := stub.plugin.(ValidateContainerUpdateInterface); ok {
+		stub.handlers.ValidateContainerUpdate = plugin.ValidateContainerUpdate
+		stub.events.Set(api.Event_VALIDATE_CONTAINER_UPDATE)
+	}
+	if plugin, ok := stub.plugin.(UpdatesRejectedInterface); ok {
+		stub.handlers.UpdatesRejected = plugin.UpdatesRejected
+		stub.events.Set(api.Event_UPDATES_REJECTED)
 	}
 
 	if stub.events == 0 {

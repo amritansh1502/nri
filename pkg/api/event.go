@@ -38,6 +38,8 @@ var (
 		Event_STOP_CONTAINER:                "StopContainer",
 		Event_REMOVE_CONTAINER:              "RemoveContainer",
 		Event_VALIDATE_CONTAINER_ADJUSTMENT: "ValidateContainerAdjustment",
+		Event_VALIDATE_CONTAINER_UPDATE:     "ValidateContainerUpdate",
+		Event_UPDATES_REJECTED:              "UpdatesRejected",
 	}
 )
 
@@ -86,6 +88,8 @@ func ParseEventMask(events ...string) (EventMask, error) {
 		"stopcontainer":               Event_STOP_CONTAINER,
 		"removecontainer":             Event_REMOVE_CONTAINER,
 		"validatecontaineradjustment": Event_VALIDATE_CONTAINER_ADJUSTMENT,
+		"validatecontainerupdate":     Event_VALIDATE_CONTAINER_UPDATE,
+		"updatesrejected":             Event_UPDATES_REJECTED,
 	}
 
 	for _, event := range events {

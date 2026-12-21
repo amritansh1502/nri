@@ -1,0 +1,18 @@
+# The target container whose resources the mutator plugin updates.
+# It starts with a 2 CPU limit (= CFS quota 200000, the policy maximum),
+# so any plugin update above that violates the validator's policy.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: target
+spec:
+  restartPolicy: Never
+  containers:
+    - name: target
+      image: nginx:alpine
+      resources:
+        requests:
+          cpu: 100m
+        limits:
+          cpu: "2"
+          memory: 128Mi

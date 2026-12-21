@@ -1,0 +1,8 @@
+# kind cluster configuration for NRI update-validation e2e tests.
+# Create with:
+#   kind create cluster --config kind-config.yaml --image kindest/node:nri-e2e
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: nri
+nodes:
+  - role: control-plane

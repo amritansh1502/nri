@@ -3253,3 +3253,213 @@ func protoDiff(a, b proto.Message) string {
 func protoEqual(a, b proto.Message) bool {
 	return cmp.Equal(a, b, cmpopts.EquateEmpty(), protocmp.Transform())
 }
+
+// TestValidateContainerUpdate covers validation of updates to already running
+// containers. Updates reach the runtime from several sources, and the effect
+// of a rejection differs per source.
+func TestValidateContainerUpdate(t *testing.T) {
+	const (
+		tenant  = "tenant-a"
+		allowed = "2-3"
+		denied  = "0-1"
+	)
+
+	var (
+		pod0 = &api.PodSandbox{
+			Id: "pod0", Name: "pod0", Uid: "uid0", Namespace: tenant,
+		}
+		ctr0 = &api.Container{
+			Id: "ctr0", PodSandboxId: "pod0", Name: "ctr0",
+			State: api.ContainerState_CONTAINER_CREATED,
+		}
+	)
+
+	cpusetUpdate := func(id, cpus string) *api.ContainerUpdate {
+		u := &api.ContainerUpdate{}
+		u.SetContainerId(id)
+		u.SetLinuxCPUSetCPUs(cpus)
+		return u
+	}
+
+	// policy rejects any update moving a container of the tenant namespace
+	// off the allowed cpuset, and records what the validator was told.
+	type seen struct {
+		namespace string
+		requester string
+		cause     api.UpdateCause
+	}
+	policy := func(got *seen) func(*mockPlugin, *api.ValidateContainerUpdateRequest) error {
+		return func(_ *mockPlugin, req *api.ValidateContainerUpdateRequest) error {
+			ns := map[string]string{}
+			for _, c := range req.GetContainers() {
+				for _, p := range req.GetPods() {
+					if p.GetId() == c.GetPodSandboxId() {
+						ns[c.GetId()] = p.GetNamespace()
+					}
+				}
+			}
+			for _, u := range req.GetUpdate() {
+				if got != nil {
+					got.namespace = ns[u.GetContainerId()]
+					got.requester = req.GetRequestingPlugin()
+					got.cause = req.GetCause()
+				}
+				cpus := u.GetLinux().GetResources().GetCpu().GetCpus()
+				if ns[u.GetContainerId()] == tenant && cpus != "" && cpus != allowed {
+					return fmt.Errorf("namespace %q may not use cpuset %q", tenant, cpus)
+				}
+			}
+			return nil
+		}
+	}
+
+	t.Run("rejects an UpdateContainer", func(t *testing.T) {
+		s := &Suite{}
+		mover := &mockPlugin{idx: "20", name: "mover"}
+		mover.updateContainer = func(_ *mockPlugin, _ *api.PodSandbox, ctr *api.Container, _ *api.LinuxResources) ([]*api.ContainerUpdate, error) {
+			return []*api.ContainerUpdate{cpusetUpdate(ctr.GetId(), denied)}, nil
+		}
+		s.Prepare(t, &mockRuntime{},
+			&mockPlugin{idx: "10", name: "validator", validateUpdate: policy(nil)}, mover)
+		s.Startup()
+
+		ctx := context.Background()
+		require.NoError(t, s.runtime.RunPodSandbox(ctx, &api.RunPodSandboxRequest{Pod: pod0}))
+		_, err := s.runtime.CreateContainer(ctx, &api.CreateContainerRequest{Pod: pod0, Container: ctr0})
+		require.NoError(t, err)
+
+		_, err = s.runtime.UpdateContainer(ctx, &api.UpdateContainerRequest{
+			Pod: pod0, Container: ctr0, LinuxResources: &api.LinuxResources{},
+		})
+		require.Error(t, err, "an update off the allowed cpuset must be rejected")
+		require.ErrorContains(t, err, "may not use cpuset")
+	})
+
+	t.Run("rejects an unsolicited update and reports it to the requesting plugin", func(t *testing.T) {
+		s := &Suite{}
+		mover := &mockPlugin{idx: "20", name: "mover"}
+		s.Prepare(t, &mockRuntime{},
+			&mockPlugin{idx: "10", name: "validator", validateUpdate: policy(nil)}, mover)
+
+		var applied []*api.ContainerUpdate
+		s.runtime.updateFn = func(_ context.Context, u []*api.ContainerUpdate) ([]*api.ContainerUpdate, error) {
+			applied = u
+			return nil, nil
+		}
+		s.Startup()
+
+		ctx := context.Background()
+		require.NoError(t, s.runtime.RunPodSandbox(ctx, &api.RunPodSandboxRequest{Pod: pod0}))
+		_, err := s.runtime.CreateContainer(ctx, &api.CreateContainerRequest{Pod: pod0, Container: ctr0})
+		require.NoError(t, err)
+
+		_, err = mover.stub.UpdateContainers([]*api.ContainerUpdate{cpusetUpdate("ctr0", denied)})
+		require.Error(t, err, "an unsolicited update off the allowed cpuset must be rejected")
+		require.Nil(t, applied, "a rejected update must not reach the runtime")
+	})
+
+	t.Run("drops updates bundled into a stop without failing the stop", func(t *testing.T) {
+		s := &Suite{}
+		mover := &mockPlugin{idx: "20", name: "mover"}
+		mover.stopContainer = func(_ *mockPlugin, _ *api.PodSandbox, _ *api.Container) ([]*api.ContainerUpdate, error) {
+			return []*api.ContainerUpdate{cpusetUpdate("ctr0", denied)}, nil
+		}
+		notified := make(chan *api.UpdatesRejectedRequest, 1)
+		mover.updatesRejected = func(_ *mockPlugin, req *api.UpdatesRejectedRequest) error {
+			notified <- req
+			return nil
+		}
+		s.Prepare(t, &mockRuntime{},
+			&mockPlugin{idx: "10", name: "validator", validateUpdate: policy(nil)}, mover)
+		s.Startup()
+
+		ctx := context.Background()
+		require.NoError(t, s.runtime.RunPodSandbox(ctx, &api.RunPodSandboxRequest{Pod: pod0}))
+		_, err := s.runtime.CreateContainer(ctx, &api.CreateContainerRequest{Pod: pod0, Container: ctr0})
+		require.NoError(t, err)
+
+		other := &api.Container{Id: "ctr1", PodSandboxId: "pod0", Name: "ctr1"}
+		rpl, err := s.runtime.runtime.StopContainer(ctx, &api.StopContainerRequest{Pod: pod0, Container: other})
+		require.NoError(t, err, "a stop must succeed even if its updates are rejected")
+		require.Empty(t, rpl.GetUpdate(), "rejected updates must be dropped")
+
+		select {
+		case req := <-notified:
+			require.Equal(t, api.UpdateCause_UPDATE_CAUSE_STOP, req.GetCause())
+			require.NotEmpty(t, req.GetRejected())
+		case <-time.After(startupTimeout):
+			t.Fatal("the plugin was not notified about the rejected updates")
+		}
+	})
+
+	t.Run("rejects a Synchronize batch and drops the plugin", func(t *testing.T) {
+		s := &Suite{}
+		s.Prepare(t, &mockRuntime{
+			pods: map[string]*api.PodSandbox{"pod0": pod0},
+			ctrs: map[string]*api.Container{"ctr0": ctr0},
+		}, &mockPlugin{idx: "10", name: "validator", validateUpdate: policy(nil)})
+		s.Startup()
+
+		latecomer := &mockPlugin{
+			idx: "20", name: "latecomer",
+			syncUpdates: []*api.ContainerUpdate{cpusetUpdate("ctr0", denied)},
+		}
+		s.StartPlugins(latecomer)
+
+		require.NoError(t, latecomer.Wait(PluginDisconnected, time.After(startupTimeout)),
+			"a plugin whose synchronization is rejected must be dropped")
+	})
+
+	t.Run("allows updates permitted by policy", func(t *testing.T) {
+		s := &Suite{}
+		mover := &mockPlugin{idx: "20", name: "mover"}
+		got := &seen{}
+		s.Prepare(t, &mockRuntime{},
+			&mockPlugin{idx: "10", name: "validator", validateUpdate: policy(got)}, mover)
+
+		var applied []*api.ContainerUpdate
+		s.runtime.updateFn = func(_ context.Context, u []*api.ContainerUpdate) ([]*api.ContainerUpdate, error) {
+			applied = u
+			return nil, nil
+		}
+		s.Startup()
+
+		ctx := context.Background()
+		require.NoError(t, s.runtime.RunPodSandbox(ctx, &api.RunPodSandboxRequest{Pod: pod0}))
+		_, err := s.runtime.CreateContainer(ctx, &api.CreateContainerRequest{Pod: pod0, Container: ctr0})
+		require.NoError(t, err)
+
+		_, err = mover.stub.UpdateContainers([]*api.ContainerUpdate{cpusetUpdate("ctr0", allowed)})
+		require.NoError(t, err, "an update within policy must be allowed")
+		require.Len(t, applied, 1, "an approved update must reach the runtime")
+
+		// the runtime resolves the target and attributes the request, which a
+		// validator cannot do on its own for an unsolicited update.
+		require.Equal(t, tenant, got.namespace)
+		require.Equal(t, "20-mover", got.requester)
+		require.Equal(t, api.UpdateCause_UPDATE_CAUSE_UNSOLICITED, got.cause)
+	})
+
+	t.Run("leaves plugins which do not validate updates unaffected", func(t *testing.T) {
+		s := &Suite{}
+		mover := &mockPlugin{idx: "20", name: "mover"}
+		// no validateUpdate handler anywhere: every path must behave as before
+		s.Prepare(t, &mockRuntime{}, &mockPlugin{idx: "10", name: "plain"}, mover)
+
+		var applied []*api.ContainerUpdate
+		s.runtime.updateFn = func(_ context.Context, u []*api.ContainerUpdate) ([]*api.ContainerUpdate, error) {
+			applied = u
+			return nil, nil
+		}
+		s.Startup()
+
+		ctx := context.Background()
+		require.NoError(t, s.runtime.RunPodSandbox(ctx, &api.RunPodSandboxRequest{Pod: pod0}))
+		_, err := s.runtime.CreateContainer(ctx, &api.CreateContainerRequest{Pod: pod0, Container: ctr0})
+		require.NoError(t, err)
+
+		_, err = mover.stub.UpdateContainers([]*api.ContainerUpdate{cpusetUpdate("ctr0", denied)})
+		require.NoError(t, err, "without an update validator nothing is rejected")
+		require.Len(t, applied, 1)
+	})
+}

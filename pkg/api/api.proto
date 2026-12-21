@@ -143,6 +143,20 @@ service Plugin {
   // ValidateContainerAdjustment relays a container adjustment validation request
   // to the plugin. Container creation will fail the plugin rejects the adjustments.
   rpc ValidateContainerAdjustment(ValidateContainerAdjustmentRequest) returns (ValidateContainerAdjustmentResponse);
+
+  // ValidateContainerUpdate relays a container update validation request to the
+  // plugin. Updates to already running containers originate from several
+  // sources, denoted by the cause of the request. The effect of a rejection
+  // depends on that cause: for updates related to a container creation or to an
+  // update request the triggering request fails, for the remaining causes the
+  // rejected updates are simply not applied.
+  rpc ValidateContainerUpdate(ValidateContainerUpdateRequest) returns (ValidateContainerUpdateResponse);
+
+  // UpdatesRejected notifies a plugin that updates it requested were rejected by
+  // validation. It is only relayed for causes where a rejection cannot be
+  // reported back as an error of a pending request, so that the plugin can
+  // reconcile its own state instead of silently diverging from the runtime.
+  rpc UpdatesRejected(UpdatesRejectedRequest) returns (Empty);
 }
 
 // go:plugin type=host
@@ -394,6 +408,52 @@ message ValidateContainerAdjustmentResponse {
     string reason = 2;
 }
 
+// UpdateCause denotes what a set of container updates originates from. The set
+// is closed: updates can only be requested in a response to a container
+// creation, update, or stop, in a response to synchronization, or in an
+// unsolicited update request by a plugin.
+enum UpdateCause {
+    // Updates bundled into a response to container creation.
+    UPDATE_CAUSE_CREATE = 0;
+    // Updates bundled into a response to a container update request.
+    UPDATE_CAUSE_UPDATE = 1;
+    // Updates bundled into a response to a container stopping.
+    UPDATE_CAUSE_STOP = 2;
+    // Updates requested by a plugin outside of any pending request.
+    UPDATE_CAUSE_UNSOLICITED = 3;
+    // Updates bundled into a response to plugin synchronization.
+    UPDATE_CAUSE_SYNCHRONIZE = 4;
+}
+
+message ValidateContainerUpdateRequest {
+    // Pods of the containers being updated.
+    repeated PodSandbox pods = 1;
+    // Containers being updated, in their pristine state.
+    repeated Container containers = 2;
+    // Pending updates to the containers.
+    repeated ContainerUpdate update = 3;
+    // Plugin that requested the updates.
+    string requesting_plugin = 4;
+    // What the updates originate from.
+    UpdateCause cause = 5;
+    // Plugins consulted for the updates.
+    repeated PluginInstance plugins = 6;
+}
+
+message ValidateContainerUpdateResponse {
+    bool reject = 1;
+    string reason = 2;
+}
+
+message UpdatesRejectedRequest {
+    // Updates requested by the plugin which validation rejected.
+    repeated ContainerUpdate rejected = 1;
+    // What the rejected updates originated from.
+    UpdateCause cause = 2;
+    // Why validation rejected the updates.
+    string reason = 3;
+}
+
 // Empty response for those *Requests that are semantically events.
 message Empty {}
 
@@ -414,7 +474,9 @@ enum Event {
   UPDATE_POD_SANDBOX = 12;
   POST_UPDATE_POD_SANDBOX = 13;
   VALIDATE_CONTAINER_ADJUSTMENT = 14;
-  LAST = 15;
+  VALIDATE_CONTAINER_UPDATE = 15;
+  UPDATES_REJECTED = 16;
+  LAST = 17;
 }
 
 // Pod metadata that is considered relevant for a plugin.

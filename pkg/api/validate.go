@@ -53,6 +53,28 @@ func (v *ValidateContainerAdjustmentResponse) ValidationResult(plugin string) er
 	return fmt.Errorf("validator %q rejected container adjustment, reason: %s", plugin, reason)
 }
 
+// AddPlugin records a plugin for the validation request.
+func (v *ValidateContainerUpdateRequest) AddPlugin(name, index string) {
+	v.Plugins = append(v.Plugins, &PluginInstance{
+		Name:  name,
+		Index: index,
+	})
+}
+
+// ValidationResult returns the validation result as an error (non-nil if rejected).
+func (v *ValidateContainerUpdateResponse) ValidationResult(plugin string) error {
+	if !v.Reject {
+		return nil
+	}
+
+	reason := v.Reason
+	if reason == "" {
+		reason = "unknown rejection reason"
+	}
+
+	return fmt.Errorf("validator %q rejected container update, reason: %s", plugin, reason)
+}
+
 // GetPluginMap returns a map of plugin name to PluginInstance.
 func (v *ValidateContainerAdjustmentRequest) GetPluginMap() map[string]*PluginInstance {
 	if v == nil {

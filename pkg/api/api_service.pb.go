@@ -104,6 +104,18 @@ type Plugin interface {
 	// ValidateContainerAdjustment relays a container adjustment validation request
 	// to the plugin. Container creation will fail the plugin rejects the adjustments.
 	ValidateContainerAdjustment(context.Context, *ValidateContainerAdjustmentRequest) (*ValidateContainerAdjustmentResponse, error)
+	// ValidateContainerUpdate relays a container update validation request to the
+	// plugin. Updates to already running containers originate from several
+	// sources, denoted by the cause of the request. The effect of a rejection
+	// depends on that cause: for updates related to a container creation or to an
+	// update request the triggering request fails, for the remaining causes the
+	// rejected updates are simply not applied.
+	ValidateContainerUpdate(context.Context, *ValidateContainerUpdateRequest) (*ValidateContainerUpdateResponse, error)
+	// UpdatesRejected notifies a plugin that updates it requested were rejected by
+	// validation. It is only relayed for causes where a rejection cannot be
+	// reported back as an error of a pending request, so that the plugin can
+	// reconcile its own state instead of silently diverging from the runtime.
+	UpdatesRejected(context.Context, *UpdatesRejectedRequest) (*Empty, error)
 }
 
 // go:plugin type=host

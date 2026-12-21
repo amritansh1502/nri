@@ -1,0 +1,29 @@
+# The trigger pod. The 'nri-e2e.test/mode' annotation steers what the
+# mutator plugin does with it. Switch the mode between tests with sed:
+#
+#   sed -i 's/mode: ".*"/mode: "update-reject"/' trigger-pod.yaml
+#
+# Available modes:
+#   create-reject       bundles a violating update into CreateContainer
+#   update-reject       bundles a violating update into UpdateContainer
+#   stop-reject         bundles a violating update into StopContainer
+#   unsolicited-ok      makes a policy-compliant unsolicited update request
+#   unsolicited-reject  makes a policy-violating unsolicited update request
+#   unknown-ctr         makes an unsolicited update for a non-existent container
+apiVersion: v1
+kind: Pod
+metadata:
+  name: trigger
+  annotations:
+    nri-e2e.test/mode: "create-reject"
+spec:
+  restartPolicy: Never
+  containers:
+    - name: work
+      image: nginx:alpine
+      resources:
+        requests:
+          cpu: 50m
+        limits:
+          cpu: "1"
+          memory: 64Mi
