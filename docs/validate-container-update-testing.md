@@ -187,10 +187,13 @@ instead, both test plugins fail to start with
 because upstream does not know the two new event bits.
 
 After rebuilding the containerd binary there is no need to recreate the
-cluster: hot-swap the binary in the running node instead:
+cluster: hot-swap the binary in the running node instead. Discover the
+path the service actually execs through the running process (do NOT
+assume it, see 2.1):
 
 ```bash
-docker cp bin/containerd nri-control-plane:/usr/local/sbin/containerd
+REAL_PATH=$(docker exec nri-control-plane sh -c 'readlink -f /proc/$(pidof containerd)/exe')
+docker cp bin/containerd nri-control-plane:$REAL_PATH
 docker exec nri-control-plane systemctl restart containerd
 ```
 
@@ -209,19 +212,30 @@ Notes:
 
 ### 2.1 Bake the patched containerd into a node image
 
+**Find the containerd binary the node's systemd service actually runs**
+(the `command -v containerd` lookup can point elsewhere than the service
+ExecStart, and baking the binary to the wrong path leaves the stock
+containerd running, with confusing symptoms much later):
+
 ```bash
-cd ~/src/containerd
+docker run --rm --entrypoint sh kindest/node:v1.33.1 \
+  -c 'grep -h ExecStart /etc/systemd/system/containerd.service /lib/systemd/system/containerd.service 2>/dev/null; command -v containerd'
+# note the binary path from the ExecStart= line and use it in the COPY below
 
-# confirm where containerd lives in the stock node image
-docker run --rm --entrypoint sh kindest/node:v1.33.1 -c 'command -v containerd'
-# -> /usr/local/sbin/containerd  (adjust the COPY line below if different)
-
-cat > Dockerfile.kind <<'EOF'
+cat > Dockerfile.kind <<EOF
 FROM kindest/node:v1.33.1
-COPY bin/containerd /usr/local/sbin/containerd
+COPY bin/containerd <the-path-from-ExecStart>
 EOF
 
 docker build -t kindest/node:nri-e2e -f Dockerfile.kind .
+```
+
+After the cluster is up, verify the RUNNING process is the patched build:
+
+```bash
+docker exec nri-control-plane sh -c 'grep -ac UpdatesRejected /proc/$(pidof containerd)/exe'
+# >= 1: the running containerd contains this branch's NRI (the string comes
+# from the new UpdatesRejected RPC registered by the patched api package)
 ```
 
 ### 2.2 Create the cluster
