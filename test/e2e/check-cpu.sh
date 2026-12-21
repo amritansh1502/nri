@@ -21,7 +21,10 @@ docker exec "$NODE" bash -ec '
     echo "no running container named $1"
     exit 1
   fi
-  PID=$(crictl inspect "$CID" -o go-template --template "{{.status.pid}}")
-  CG=$(grep -o "/kubepods.*" /proc/$PID/cgroup | tail -1)
-  echo "$1 ($CID): $(cat /sys/fs/cgroup$CG/cpu.max)"
+  CG=$(find /sys/fs/cgroup -type d -name "cri-containerd-$CID.scope" | head -1)
+  if [ -z "$CG" ]; then
+    echo "cgroup for $1 ($CID) not found"
+    exit 1
+  fi
+  echo "$1 ($CID): $(cat "$CG/cpu.max")"
 ' check-cpu "$CTR_NAME"
