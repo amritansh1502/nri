@@ -159,8 +159,21 @@ git clone --depth=1 https://github.com/containerd/containerd
 cd containerd
 go mod edit -replace github.com/containerd/nri=$HOME/nri
 go mod tidy
+
+# containerd builds from a vendor/ directory: re-sync it so it picks up
+# the replaced (patched) NRI module. Without this the build fails with
+# "inconsistent vendoring ... not marked as replaced in vendor/modules.txt".
+go mod vendor
+
 CGO_ENABLED=0 go build -o bin/containerd ./cmd/containerd
 file bin/containerd   # should say "statically linked"
+```
+
+You can sanity-check that your branch actually got vendored:
+
+```bash
+grep -A1 "^# github.com/containerd/nri" vendor/modules.txt | head -3
+ls vendor/github.com/containerd/nri/pkg/adaptation/state.go   # file only on this branch
 ```
 
 Notes:
